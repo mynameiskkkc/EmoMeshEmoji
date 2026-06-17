@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>赛博脸谱 · 纯享版</title>
+<style>
+  * { margin:0; padding:0; }
+  body {
+    background: #0a0a0f;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    flex-direction: column;
+    font-family: monospace;
+    user-select: none;
+  }
+  .wrapper {
+    position: relative;
+    border-radius: 20px;
+    overflow: hidden;
+    border: 1px solid rgba(100,200,255,0.06);
+    box-shadow: 0 0 80px rgba(0,200,255,0.04);
+  }
+  canvas {
+    display: block;
+    width: 500px;
+    height: 400px;
+    background: #0a0a0f;
+  }
+  .controls {
+    margin-top: 14px;
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 560px;
+  }
+  .controls button {
+    background: rgba(100,200,255,0.04);
+    border: 1px solid rgba(100,200,255,0.08);
+    color: rgba(180,200,220,0.4);
+    padding: 5px 10px;
+    border-radius: 30px;
+    font-size: 9px;
+    font-family: monospace;
+    cursor: pointer;
+    transition: 0.2s;
+    flex: 1;
+    min-width: 50px;
+  }
+  .controls button:hover {
+    background: rgba(100,200,255,0.08);
+    border-color: rgba(100,200,255,0.15);
+    color: rgba(180,200,220,0.7);
+  }
+  .controls button.active {
+    background: rgba(100,200,255,0.08);
+    border-color: rgba(100,200,255,0.2);
+    color: rgba(180,200,220,0.8);
+  }
+  .controls button.drag-mode {
+    border-color: rgba(255,200,50,0.2);
+    color: rgba(255,200,50,0.5);
+  }
+  .controls button.drag-mode.active {
+    border-color: rgba(255,200,50,0.4);
+    color: rgba(255,200,50,0.8);
+    background: rgba(255,200,50,0.06);
+  }
+  p {
+    color: rgba(255,255,255,0.08);
+    margin-top: 10px;
+    font-size: 10px;
+    letter-spacing: 2px;
+    text-align: center;
+  }
+  .status {
+    color: rgba(100,200,255,0.12);
+    font-size: 9px;
+    margin-top: 4px;
+    letter-spacing: 1px;
+  }
+</style>
+</head>
+<body>
+<div class="wrapper">
+  <canvas id="c" width="500" height="400"></canvas>
+</div>
+<div class="controls">
+  <button id="modePixel" class="active">◈ 像素</button>
+  <button id="modeBlur">◈ 模糊</button>
+  <button id="modeNormal">◈ 正常</button>
+  <button id="toggleEmoji">◈ 隐藏</button>
+  <button id="toggleRandom">◈ 随机:开</button>
+  <button id="togglePool">◈ 五官池</button>
+  <button id="emojiSize">◈ 大小</button>
+  <button id="dragToggle" class="drag-mode">✧ 拖动</button>
+  <button id="resetOffset">↺ 重置</button>
+</div>
+<p>✦ 点击「拖动」→ 拖拽Emoji调整位置 ✦</p>
+<div class="status" id="status">● 加载中...</div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+<script>
+// ============================================================
+//  赛博脸谱 · 纯享版 (彻底移除全屏半透明遮罩，解决画面发白透明)
+// ============================================================
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const status = document.getElementById('status');
+const W = 500, H = 400;
+canvas.width = W;
+canvas.height = H;
+// ---------- 状态 ----------
+let mode = 'pixel';
+let showEmoji = true;
+let randomMode = true;
+let useFullPool = false;
+let emojiScale = 1.0;
+let dragMode = false;
+let draggingPart = null;
+let isDragging = false;
+let dragStart = { x: 0, y: 0 };
+let dragStartOff = { x: 0, y: 0 };
+let faceLandmarks = null;
+let faceDetected = false;
+// 偏移量
+const offsets = {
+  leftEye: { x: 0, y: 0 },
+  rightEye: { x: 0, y: 0 },
+  nose: { x: 0, y: 0 },
+  mouth: { x: 0, y: 0 },
+  leftEar: { x: 0, y: 0 },
+  rightEar: { x: 0, y: 0 },
+  leftBrow: { x: 0, y: 0 },
+  rightBrow: { x: 0, y: 0 }
+};
+const partKeys = Object.keys(offsets);
+// Emoji 池
+const FACIAL_POOL = {
+  eyes: ['👁️', '👀', '👁'],
+  nose: ['👃'],
+  mouth: ['👄', '👅'],
+  ears: ['👂']
+};
+const FULL_POOL = {
+  eyes: ['👁️', '👀', '👁', '🌀', '◉', '◎', '✦', '⬤', '👽', '👾', '🤖', '💫', '🌙', '⭐', '🔮', '✨'],
+  nose: ['👃', '🌀', '⬤', '◉', '✦', '🌙', '⭐', '💫', '🔮', '👽', '🤖', '⬡', '◈', '◆', '●', '◐'],
+  mouth: ['👄', '👅', '🌀', '◉', '✦', '🌊', '🔥', '💫', '🌙', '⭐', '⬤', '◈', '◆', '●', '◐', '⬡'],
+  ears: ['👂', '🌀', '⬤', '◉', '✦', '🌙', '⭐', '💫', '🔮', '👽', '🤖', '⬡', '◈', '◆']
+};
+function getPool() { return useFullPool ? FULL_POOL : FACIAL_POOL; }
+let emoji = {
+  leftEye: '👁️', rightEye: '👁️',
+  nose: '👃', mouth: '👄',
+  leftEar: '👂', rightEar: '👂',
+  leftBrow: '—', rightBrow: '—'
+};
+function randomize() {
+  if (!randomMode) return;
+  const p = getPool();
+  emoji = {
+    leftEye: p.eyes[Math.floor(Math.random() * p.eyes.length)],
+    rightEye: p.eyes[Math.floor(Math.random() * p.eyes.length)],
+    nose: p.nose[Math.floor(Math.random() * p.nose.length)],
+    mouth: p.mouth[Math.floor(Math.random() * p.mouth.length)],
+    leftEar: p.ears[Math.floor(Math.random() * p.ears.length)],
+    rightEar: p.ears[Math.floor(Math.random() * p.ears.length)],
+    leftBrow: '—', rightBrow: '—'
+  };
+}
+setInterval(() => { if (randomMode && faceDetected) randomize(); }, 120);
+// ---------- 按钮 ----------
+document.getElementById('toggleRandom').onclick = function() {
+  randomMode = !randomMode;
+  this.textContent = randomMode ? '◈ 随机:开' : '◈ 随机:关';
+  if (randomMode) randomize();
+};
+document.getElementById('togglePool').onclick = function() {
+  useFullPool = !useFullPool;
+  this.textContent = useFullPool ? '◈ 全池' : '◈ 五官池';
+  if (randomMode) randomize();
+};
+document.getElementById('emojiSize').onclick = function() {
+  emojiScale = Math.min(1.6, emojiScale + 0.08);
+  this.textContent = `◈ ${(emojiScale * 100).toFixed(0)}%`;
+  if (emojiScale >= 1.6) setTimeout(() => { emojiScale = 1.0; this.textContent = '◈ 大小'; }, 600);
+};
+document.getElementById('dragToggle').onclick = function() {
+  dragMode = !dragMode;
+  this.textContent = dragMode ? '✧ 拖动中' : '✧ 拖动';
+  this.classList.toggle('active');
+  status.textContent = dragMode ? '● 拖动模式: 按住Emoji拖拽' : '● 人脸已识别';
+};
+document.getElementById('resetOffset').onclick = function() {
+  for (let k of partKeys) { offsets[k].x = 0; offsets[k].y = 0; }
+  status.textContent = '↺ 已重置';
+  setTimeout(() => { status.textContent = dragMode ? '● 拖动模式: 按住Emoji拖拽' : '● 人脸已识别'; }, 600);
+};
+// ---------- 摄像头 ----------
+const video = document.createElement('video');
+video.autoplay = true;
+video.style.display = 'none';
+document.body.appendChild(video);
+async function startCam() {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { width: 300, height: 240 } });
+    video.srcObject = s;
+    status.textContent = '● 摄像头已连接';
+  } catch (e) {
+    status.textContent = '✖ 无摄像头';
+  }
+}
+startCam();
+// ---------- FaceMesh ----------
+const faceMesh = new FaceMesh({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`
+});
+faceMesh.setOptions({ maxNumFaces: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+faceMesh.onResults((r) => {
+  if (r.multiFaceLandmarks && r.multiFaceLandmarks.length > 0) {
+    faceLandmarks = r.multiFaceLandmarks[0];
+    faceDetected = true;
+    if (!dragMode) status.textContent = '● 人脸已识别';
+  } else {
+    faceDetected = false;
+    if (!dragMode) status.textContent = '● 未检测到人脸';
+  }
+});
+const cam = new Camera(video, {
+  onFrame: async () => { await faceMesh.send({ image: video }); },
+  width: 300, height: 240
+});
+cam.start();
+// ---------- 工具 ----------
+function getPt(idx) {
+  if (!faceLandmarks || idx >= faceLandmarks.length) return null;
+  const p = faceLandmarks[idx];
+  return { x: p.x * W, y: p.y * H };
+}
+function getPos(part, bx, by) {
+  const o = offsets[part] || { x: 0, y: 0 };
+  return { x: bx + o.x, y: by + o.y };
+}
+function getIdx(key) {
+  const m = { leftEye: 133, rightEye: 362, nose: 1, mouth: 0, leftEar: 127, rightEar: 356, leftBrow: 55, rightBrow: 285 };
+  return m[key] || 0;
+}
+// ---------- 命中检测 ----------
+function hitTest(mx, my) {
+  if (!faceLandmarks) return null;
+  let minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < faceLandmarks.length; i += 5) {
+    const p = faceLandmarks[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+  }
+  const fw = (maxX - minX) * W;
+  const bs = Math.max(32, fw * 0.14) * emojiScale;
+  const hr = bs * 0.8;
+  const parts = [
+    { key: 'leftEye', idx: 133 }, { key: 'rightEye', idx: 362 },
+    { key: 'nose', idx: 1 }, { key: 'mouth', idx: 0 },
+    { key: 'leftEar', idx: 127 }, { key: 'rightEar', idx: 356 },
+    { key: 'leftBrow', idx: 55 }, { key: 'rightBrow', idx: 285 }
+  ];
+  for (let p of parts) {
+    const pt = getPt(p.idx);
+    if (!pt) continue;
+    const pos = getPos(p.key, pt.x, pt.y);
+    if (Math.hypot(mx - pos.x, my - pos.y) < hr) return p.key;
+  }
+  return null;
+}
+function getMouse(e) {
+  const rect = canvas.getBoundingClientRect();
+  const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+  const cx = e.clientX || (e.touches && e.touches[0].clientX);
+  const cy = e.clientY || (e.touches && e.touches[0].clientY);
+  return { x: (cx - rect.left) * sx, y: (cy - rect.top) * sy };
+}
+// ---------- 鼠标事件 ----------
+canvas.onmousedown = (e) => {
+  if (!dragMode) return;
+  const p = getMouse(e);
+  const hit = hitTest(p.x, p.y);
+  if (hit) {
+    draggingPart = hit;
+    isDragging = true;
+    dragStart.x = p.x;
+    dragStart.y = p.y;
+    dragStartOff.x = offsets[hit].x;
+    dragStartOff.y = offsets[hit].y;
+    status.textContent = `✧ 拖动: ${hit}`;
+  }
+};
+canvas.onmousemove = (e) => {
+  if (!dragMode || !isDragging || !draggingPart) return;
+  const p = getMouse(e);
+  offsets[draggingPart].x = dragStartOff.x + (p.x - dragStart.x);
+  offsets[draggingPart].y = dragStartOff.y + (p.y - dragStart.y);
+};
+canvas.onmouseup = () => {
+  if (isDragging && draggingPart) {
+    status.textContent = `✓ ${draggingPart} 已调整`;
+    setTimeout(() => { status.textContent = dragMode ? '● 拖动模式: 按住Emoji拖拽' : '● 人脸已识别'; }, 500);
+  }
+  isDragging = false;
+  draggingPart = null;
+};
+canvas.onmouseleave = () => { isDragging = false; draggingPart = null; };
+canvas.ontouchstart = (e) => {
+  e.preventDefault();
+  if (!dragMode) return;
+  const p = getMouse(e);
+  const hit = hitTest(p.x, p.y);
+  if (hit) {
+    draggingPart = hit;
+    isDragging = true;
+    dragStart.x = p.x;
+    dragStart.y = p.y;
+    dragStartOff.x = offsets[hit].x;
+    dragStartOff.y = offsets[hit].y;
+    status.textContent = `✧ 拖动: ${hit}`;
+  }
+};
+canvas.ontouchmove = (e) => {
+  e.preventDefault();
+  if (!dragMode || !isDragging || !draggingPart) return;
+  const p = getMouse(e);
+  offsets[draggingPart].x = dragStartOff.x + (p.x - dragStart.x);
+  offsets[draggingPart].y = dragStartOff.y + (p.y - dragStart.y);
+};
+canvas.ontouchend = () => {
+  if (isDragging && draggingPart) {
+    status.textContent = `✓ ${draggingPart} 已调整`;
+    setTimeout(() => { status.textContent = dragMode ? '● 拖动模式: 按住Emoji拖拽' : '● 人脸已识别'; }, 500);
+  }
+  isDragging = false;
+  draggingPart = null;
+};
+// ---------- 绘制函数（已彻底删除全屏半透明遮罩）--------
+function draw() {
+  // 每帧强制清空画布，杜绝叠加残留
+  ctx.clearRect(0, 0, W, H);
+
+  // 复用离屏画布，避免重复创建元素
+  if (!window.offCanvas) {
+    window.offCanvas = document.createElement('canvas');
+    window.offCtx = window.offCanvas.getContext('2d');
+  }
+  const t = window.offCanvas;
+  const tc = window.offCtx;
+
+  // ---- 1. 绘制摄像头画面 ----
+  if (video.readyState === video.HAVE_ENOUGH_DATA) {
+    if (mode === 'pixel') {
+      t.width = 40; t.height = 32;
+      tc.drawImage(video, 0, 0, 40, 32);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(t, 0, 0, W, H);
+    } else if (mode === 'blur') {
+      t.width = 60; t.height = 48;
+      tc.drawImage(video, 0, 0, 60, 48);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(t, 0, 0, W, H);
+    } else {
+      ctx.drawImage(video, 0, 0, W, H);
+    }
+  } else {
+    ctx.fillStyle = '#0a0a12';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // ---- 2. 绘制五官Emoji ----
+  if (faceDetected && faceLandmarks && showEmoji) {
+    let minX = Infinity, maxX = -Infinity;
+    for (let i = 0; i < faceLandmarks.length; i += 5) {
+      const p = faceLandmarks[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+    }
+    const fw = (maxX - minX) * W;
+    const bs = Math.max(32, fw * 0.14) * emojiScale;
+    const configs = [
+      { key: 'leftEye', idx: 133, mul: 1.0, txt: emoji.leftEye },
+      { key: 'rightEye', idx: 362, mul: 1.0, txt: emoji.rightEye },
+      { key: 'nose', idx: 1, mul: 0.8, txt: emoji.nose },
+      { key: 'mouth', idx: 0, mul: 1.0, txt: emoji.mouth },
+      { key: 'leftEar', idx: 127, mul: 0.8, txt: emoji.leftEar },
+      { key: 'rightEar', idx: 356, mul: 0.8, txt: emoji.rightEar },
+      { key: 'leftBrow', idx: 55, mul: 0.9, txt: emoji.leftBrow, line: true },
+      { key: 'rightBrow', idx: 285, mul: 0.9, txt: emoji.rightBrow, line: true }
+    ];
+    for (let cfg of configs) {
+      const pt = getPt(cfg.idx);
+      if (!pt) continue;
+      const pos = getPos(cfg.key, pt.x, pt.y);
+      const sz = bs * cfg.mul;
+      if (cfg.line) {
+        ctx.save();
+        ctx.globalAlpha = 1.0;
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        ctx.lineWidth = Math.max(2, sz * 0.18);
+        ctx.lineCap = 'round';
+        const len = sz * 0.8;
+        ctx.beginPath();
+        ctx.moveTo(pos.x - len/2, pos.y);
+        ctx.lineTo(pos.x + len/2, pos.y);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.globalAlpha = 1.0;
+        ctx.font = `${sz}px serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = 'rgba(0,200,255,0.05)';
+        ctx.shadowBlur = 10;
+        ctx.fillText(cfg.txt, pos.x, pos.y);
+        ctx.restore();
+      }
+    }
+  }
+
+  // ---- 3. 拖动模式：仅顶部文字，无全屏半透明遮罩（彻底解决透明发白）----
+  if (dragMode) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,200,50,0.8)';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('✦ 拖动模式', W/2, 8);
+    ctx.restore();
+  }
+
+  requestAnimationFrame(draw);
+}
+// ---------- 模式按钮 ----------
+document.getElementById('modePixel').onclick = function() {
+  mode = 'pixel';
+  document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+  this.classList.add('active');
+};
+document.getElementById('modeBlur').onclick = function() {
+  mode = 'blur';
+  document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+  this.classList.add('active');
+};
+document.getElementById('modeNormal').onclick = function() {
+  mode = 'normal';
+  document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+  this.classList.add('active');
+};
+document.getElementById('toggleEmoji').onclick = function() {
+  showEmoji = !showEmoji;
+  this.textContent = showEmoji ? '◈ 隐藏' : '◈ 显示';
+};
+// ---------- 键盘 ----------
+document.onkeydown = (e) => {
+  if (e.key === '1') { document.getElementById('modePixel').click(); }
+  if (e.key === '2') { document.getElementById('modeBlur').click(); }
+  if (e.key === '3') { document.getElementById('modeNormal').click(); }
+  if (e.key === 'e') { document.getElementById('toggleEmoji').click(); }
+  if (e.key === 'r') { document.getElementById('toggleRandom').click(); }
+  if (e.key === 'p') { document.getElementById('togglePool').click(); }
+  if (e.key === 'f') { document.getElementById('emojiSize').click(); }
+  if (e.key === 'd') { document.getElementById('dragToggle').click(); }
+};
+// ---------- 启动 ----------
+draw();
+randomize();
+console.log('🎮 快捷键: 1=像素 2=模糊 3=正常 e=隐藏 r=随机 p=池子 f=大小 d=拖动');
+</script>
+</body>
+</html>
